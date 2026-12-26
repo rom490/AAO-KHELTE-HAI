@@ -1,8 +1,10 @@
 import { EngineInstrumentation } from "@babylonjs/core/Instrumentation/engineInstrumentation";
 import { SceneInstrumentation } from "@babylonjs/core/Instrumentation/sceneInstrumentation";
-import { PROTOCOL_VERSION } from "@game/shared";
+import { LEVEL, PROTOCOL_VERSION, SIM_DT, spawn, step } from "@game/shared";
+import { createCameraRig } from "./cameraRig";
 import { applyPreset, type Preset } from "./effects";
 import { createEngine } from "./engine";
+import { createInput } from "./input";
 import { createPanel } from "./panel";
 import { createScene } from "./scene";
 
@@ -17,8 +19,34 @@ const { scene, camera, sun, casters, animate } = createScene(engine);
 
 let preset: Preset = "medium";
 let scale = 1;
-let sway = true;
+// Comfort: no camera motion by default if the system asks for reduced motion.
+let motion = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 0.6;
 let remove = applyPreset(preset, scene, camera, sun, casters);
+const overlay = document.createElement("div");
+overlay.style.cssText =
+  "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);padding:16px 22px;background:#000c;color:#eee;font:14px monospace;text-align:center;pointer-events:none;border-radius:4px";
+document.body.append(overlay);
+const crosshair = document.createElement("div");
+crosshair.style.cssText =
+  "position:fixed;left:50%;top:50%;width:4px;height:4px;margin:-2px;background:#fffc;border-radius:2px;pointer-events:none";
+document.body.append(crosshair);
+function showPause(active: boolean, note = "") {
+  overlay.hidden = active;
+  crosshair.hidden = !active;
+  overlay.innerText = `${note || "Click to play"}\nWASD move · Mouse look · Space jump · C crouch\nEsc pause · H hide panel`;
+}
+showPause(false);
+
+let previousState = spawn();
+let state = spawn();
+let accumulator = 0;
+const input = createInput(canvas, (active, note) => {
+  accumulator = 0;
+  previousState = state;
+  showPause(active, note || (active ? "" : "Paused. Click to resume"));
+});
+const rig = createCameraRig(camera);
+
 let bench: { start: number; frames: number[]; cpu: number[]; gpu: number[] } | null = null;
 
 const sceneStats = new SceneInstrumentation(scene);
@@ -35,7 +63,7 @@ const gpuMs = () => engineStats.gpuFrameTimeCounter.current / 1e6;
 const average = (v: number[]) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0);
 const round = (v: number) => Math.round(v * 100) / 100;
 
-const panel = createPanel(preset, {
+const panel = createPanel(preset, motion, {
   preset(value) {
     preset = value;
     remove();
@@ -45,10 +73,13 @@ const panel = createPanel(preset, {
     scale = value;
     engine.setHardwareScalingLevel(1 / value);
   },
-  sway: (value) => (sway = value),
+  motion: (value) => (motion = value),
+  sensitivity: (value) => input.sensitivity(value),
+  fov: (value) => (camera.fov = (value * Math.PI) / 180),
   benchmark() {
     bench = { start: performance.now(), frames: [], cpu: [], gpu: [] };
     panel.busy(true);
+    overlay.hidden = true;
   },
 });
 
@@ -61,6 +92,7 @@ function finish() {
   const run = bench!;
   bench = null;
   panel.busy(false);
+  if (!input.active()) showPause(false);
   const sorted = [...run.frames].sort((a, b) => b - a);
   const worst = sorted.slice(0, Math.max(1, Math.floor(sorted.length / 100)));
   const result = {
@@ -69,7 +101,7 @@ function finish() {
     preset,
     resolutionScale: scale,
     renderSize: `${engine.getRenderWidth()}x${engine.getRenderHeight()}`,
-    sway,
+    cameraMotion: motion,
     startupMs,
     frames: run.frames.length,
     avgFps: round(1000 / average(run.frames)),
@@ -89,7 +121,21 @@ engine.runRenderLoop(() => {
   const now = performance.now();
   const delta = now - previous;
   previous = now;
-  animate(bench ? (now - bench.start) / 1000 : now / 1000, sway);
+  if (bench) {
+    // Fixed camera path, so benchmark runs are comparable.
+    animate((now - bench.start) / 1000, motion > 0);
+  } else {
+    const dt = Math.min(delta / 1000, 0.1); // never fast-forward after a stall
+    if (input.active()) {
+      accumulator += dt;
+      while (accumulator >= SIM_DT) {
+        previousState = state;
+        state = step(state, input.sample(), LEVEL);
+        accumulator -= SIM_DT;
+      }
+    }
+    rig(previousState, state, input.active() ? accumulator / SIM_DT : 1, input.look, motion, input.active() ? dt : 0);
+  }
   scene.render();
 
   if (!startupMs) {
@@ -111,6 +157,7 @@ engine.runRenderLoop(() => {
       `${engine.isWebGPU ? "WebGPU" : "WebGL2"} | ${engine.getFps().toFixed(0)} FPS${bench ? " | BENCHMARKING" : ""}\n` +
         `CPU ${sceneStats.frameTimeCounter.lastSecAverage.toFixed(1)} ms | GPU ${gpuMs() > 0 ? gpuMs().toFixed(1) + " ms" : "n/a"}\n` +
         `${engine.getRenderWidth()}x${engine.getRenderHeight()} | ${sceneStats.drawCallsCounter.current} draws\n` +
+        `pos ${state.x.toFixed(2)} ${state.y.toFixed(2)} ${state.z.toFixed(2)} | ${Math.hypot(state.vx, state.vz).toFixed(1)} m/s${state.crouched ? " crouched" : ""}\n` +
         `start ${startupMs} ms\n${gpuName()}`,
     );
   }

@@ -2,12 +2,19 @@
   "name": "aao-khelte-hai",
   "private": true,
   "type": "module",
-  "workspaces": ["shared", "server", "client"],
-  "engines": { "node": ">=22.12.0" },
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "build": "tsc -b && npm run build -w client",
     "dev:client": "tsc -b shared && npm run dev -w client",
-    "start:server": "node server/dist/index.js"
+    "start:server": "node server/dist/index.js",
+    "test": "tsc -b shared && node --test shared/test/movement.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^22",

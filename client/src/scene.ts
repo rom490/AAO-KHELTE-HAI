@@ -12,6 +12,7 @@ import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { ReflectionProbe } from "@babylonjs/core/Probes/reflectionProbe";
 import { Scene } from "@babylonjs/core/scene";
+import { LEVEL } from "@game/shared";
 import { surfaceTextures } from "./textures";
 
 export function createScene(engine: AbstractEngine) {
@@ -23,7 +24,7 @@ export function createScene(engine: AbstractEngine) {
   scene.fogDensity = 0.022;
 
   const camera = new FreeCamera("bodycam", new Vector3(0, 1.45, -8), scene);
-  camera.fov = 1.45;
+  camera.fov = (70 * Math.PI) / 180;
   camera.minZ = 0.05;
   camera.maxZ = 80;
 
@@ -59,20 +60,13 @@ export function createScene(engine: AbstractEngine) {
     if (casts) casters.push(mesh);
     return mesh;
   };
-  const box = (mat: PBRMaterial, w: number, h: number, d: number, x: number, y: number, z: number) =>
-    add(CreateBox("box", { width: w, height: h, depth: d }, scene), mat, x, y, z);
-
   add(CreateGround("ground", { width: 22, height: 24 }, scene), asphalt, 0, 0, 0, false);
-  box(concrete, 22, 3.6, 0.4, 0, 1.8, 11);
-  box(concrete, 0.4, 3.6, 24, -10, 1.8, 0);
-  box(concrete, 0.4, 2.4, 24, 10, 1.2, 0);
-  for (const x of [-5, 0, 5]) box(concrete, 0.5, 3.6, 0.5, x, 1.8, 6);
-  box(metal, 10.5, 0.25, 0.4, 0, 3.7, 6);
-  for (const [x, z, s] of [[-3, -1, 1.1], [-3.2, 0.2, 0.8], [3.4, 2, 1.3], [2.3, 2.4, 0.7], [-6, 4, 1.4]] as const) {
-    box(wood, s, s, s, x, s / 2, z).rotation.y = x * 0.4;
-  }
-  for (const [x, z] of [[4.8, -1.5], [5.6, -0.8], [-5, -3]] as const) {
-    add(CreateCylinder("barrel", { diameter: 0.75, height: 1.1, tessellation: 24 }, scene), metal, x, 0.55, z);
+  const materials = { concrete, metal, wood };
+  for (const b of LEVEL) {
+    const mesh = b.kind === "barrel"
+      ? CreateCylinder("barrel", { diameter: b.w, height: b.h, tessellation: 24 }, scene)
+      : CreateBox(b.kind, { width: b.w, height: b.h, depth: b.d }, scene);
+    add(mesh, b.kind === "barrel" ? metal : materials[b.kind], b.x, b.y + b.h / 2, b.z);
   }
 
   const bulb = new PBRMaterial("bulb", scene);
