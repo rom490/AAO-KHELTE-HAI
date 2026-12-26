@@ -44,3 +44,9 @@ M2 movement/camera needs approval.
 ## Later
 M3 authoritative networking, M4 one weapon, M5 rounds/teams/lobby (6-client load test),
 M6 accounts/stats, M7 first map, art, audio, M8 deploy/optimize.
+
+## Deployment
+- Client: Cloudflare Worker `aao-khelte-hai` (static assets, wrangler.jsonc), auto-deploys on push to main.
+  URL: https://aao-khelte-hai.aio-play0.workers.dev (build succeeded; page load not yet confirmed).
+- Server: not hosted. Before M3 goes online it needs an always-on Node 22+ host with wss,
+  and a configurable bind address (now 127.0.0.1).
