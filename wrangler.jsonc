@@ -1,0 +1,6 @@
+// Deploys only the static client. The Colyseus server is not hosted on Cloudflare.
+{
+  "name": "aao-khelte-hai",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./client/dist" }
+}
