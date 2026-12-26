@@ -1,13 +1,16 @@
-# AAO KHELTE HAI: status (2026-12-26, M2)
+# AAO KHELTE HAI: status (2026-12-26, M3)
 
 Standalone desktop-browser 3v3 tactical FPS, bodycam-inspired. No reused BODYCAM content.
 
 ## Architecture
 - client/: TypeScript, Vite, @babylonjs/core 9.40; WebGPU with WebGL2 fallback
   - engine.ts, scene.ts, textures.ts (procedural placeholders), effects.ts (presets), panel.ts, main.ts (stats, benchmark)
-- server/: Node, @colyseus/core + ws-transport 0.18, 127.0.0.1:2567 (PORT overrides), no rooms yet
+- server/: Node, @colyseus/core + ws-transport 0.18, 127.0.0.1:2567 (HOST/PORT override)
+  - testRoom.ts (room "test", max 6, 30 Hz), playerSim.ts (authoritative movement)
+- shared/net.ts: message types, input validation, interpolation, latency queue
+- client session.ts (prediction, reconciliation, reconnect), remotes.ts (placeholder bodies)
 - shared/: constants, level.ts (test area: rendering and collision), movement.ts (pure fixed-step
-  60 Hz simulation, reusable by the server), test/
+  60 Hz simulation, used by client and server), net.ts, test/
 - client input.ts (keys, mouse, pointer lock) and cameraRig.ts (presentation only)
 - Supabase only at the accounts milestone. Cloudflare Pages for the client.
 
@@ -42,25 +45,45 @@ Tests (cloud): `npm test` 10/10 (speed, walls, sliding, jump, crates, steps, cro
 relock, crouch, no console errors. WebGL2: mouse look, jump (peak 0.75 m), H key.
 Simulation cost about 0.6 us per step.
 
+## M3: two-client multiplayer
+Run (Node 22.12+): `npm ci`, `npm run build`, then `npm run start:server` in one terminal and
+`npm run dev:client` in another. Open http://localhost:5173 in two separate windows, side by side.
+Latency test: add `?lag=150&jitter=30` (adds that much round trip; up to jitter/2 each way).
+Other parameters: `server=URL|off`, `interp=ms` (remote delay, default 100).
+
+Design: client sends inputs only (60/s); server simulates and sends snapshots at 30 Hz.
+Local player is predicted and reconciled; remote players are interpolated 100 ms behind.
+Protection: input validation, at most real-time input processing, 1 KB packet limit, 200 msg/s,
+kick after 20 invalid packets. A dropped player's slot is held 10 s; the client rejoins after that.
+This is not anti-cheat.
+
+Measured (one cloud machine, loopback, two headless Chromium pages):
+- server tick 30.0-30.1 Hz, p95 interval about 34 ms
+- ping 1-10 ms (one-off 20 ms after reconnect); with lag=150 jitter=30: 184-252 ms
+`npm test` 15/15, including two SDK clients: movement, bad packets, drop, reconnect, kick.
+Browser test: join, see each other, lag, socket drop, server restart, no-server fallback.
+
 ## Known issues
-- No measurement on a real GPU yet (M1 benchmark still pending), so no FPS target is confirmed.
-- Not tested with a real keyboard and mouse, a real Esc press, or desktop Chrome, Edge or Firefox.
-- Movement feel has not been playtested.
-- Below 10 FPS the game runs in slow motion (frame time is capped).
-- Barrels collide as squares.
-- Main JS chunk about 1.45 MB (354 kB gzip), over Vite's 500 kB warning.
-- Visuals are placeholders: flat geometry, procedural textures, no baked lighting.
-- Server has no rooms; client does not connect to it (M3).
+- Never tested between two computers or over the internet.
+- Server is not hosted, so the deployed site is single-player.
+- Players do not collide with each other.
+- A new id is given after page reload or a drop longer than the held slot.
+- While reconnecting the local player is frozen.
+- A hidden or minimised tab stops sending input.
+- No measurement on a real GPU yet; feel not playtested with real mouse and keyboard.
+- Below 10 FPS the local game runs in slow motion. Barrels collide as squares.
+- Main JS chunk about 1.69 MB (423 kB gzip), over Vite's 500 kB warning.
+- Visuals are placeholders.
 
 ## Next
-Playtest M2 and run the benchmark on the dev laptop. M3 authoritative networking needs approval.
+Playtest two windows on the dev laptop. M4 (one weapon, server-validated hits) needs approval.
 
 ## Later
-M4 one weapon, M5 rounds/teams/lobby (6-client load test), M6 accounts/stats,
-M7 first map, art, audio, M8 deploy/optimize.
+M5 rounds/teams/lobby (6-client load test), M6 accounts/stats, M7 first map, art, audio,
+M8 deploy/optimize.
 
 ## Deployment
 - Client: Cloudflare Worker `aao-khelte-hai` (static assets, wrangler.jsonc), auto-deploys on push to main.
   URL: https://aao-khelte-hai.aio-play0.workers.dev (build succeeded; page load not yet confirmed).
-- Server: not hosted. Before M3 goes online it needs an always-on Node 22+ host with wss,
-  and a configurable bind address (now 127.0.0.1).
+- Server: not hosted. To play online it needs an always-on Node 22+ host with wss,
+  and `?server=wss://...` (or a build-time default) on the client.

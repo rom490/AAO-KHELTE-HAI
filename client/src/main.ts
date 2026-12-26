@@ -1,12 +1,14 @@
 import { EngineInstrumentation } from "@babylonjs/core/Instrumentation/engineInstrumentation";
 import { SceneInstrumentation } from "@babylonjs/core/Instrumentation/sceneInstrumentation";
-import { LEVEL, PROTOCOL_VERSION, SIM_DT, spawn, step } from "@game/shared";
+import { PROTOCOL_VERSION, SIM_DT } from "@game/shared";
 import { createCameraRig } from "./cameraRig";
 import { applyPreset, type Preset } from "./effects";
 import { createEngine } from "./engine";
 import { createInput } from "./input";
 import { createPanel } from "./panel";
+import { createRemotes } from "./remotes";
 import { createScene } from "./scene";
+import { createSession, sessionOptions } from "./session";
 
 const WARMUP_MS = 2000;
 const MEASURE_MS = 10000;
@@ -37,12 +39,13 @@ function showPause(active: boolean, note = "") {
 }
 showPause(false);
 
-let previousState = spawn();
-let state = spawn();
+const session = createSession(sessionOptions());
+const drawRemotes = createRemotes(scene);
+if (import.meta.env.DEV) Object.assign(window, { session });
 let accumulator = 0;
 const input = createInput(canvas, (active, note) => {
   accumulator = 0;
-  previousState = state;
+  session.hold();
   showPause(active, note || (active ? "" : "Paused. Click to resume"));
 });
 const rig = createCameraRig(camera);
@@ -121,21 +124,25 @@ engine.runRenderLoop(() => {
   const now = performance.now();
   const delta = now - previous;
   previous = now;
+  const dt = Math.min(delta / 1000, 0.1); // never fast-forward after a stall
+  session.update(dt);
+  // Online, the world keeps running while paused; released keys send idle input.
+  const simulate = input.active() || session.online();
+  if (simulate) {
+    accumulator += dt;
+    while (accumulator >= SIM_DT) {
+      session.step(input.sample());
+      accumulator -= SIM_DT;
+    }
+  }
   if (bench) {
     // Fixed camera path, so benchmark runs are comparable.
     animate((now - bench.start) / 1000, motion > 0);
   } else {
-    const dt = Math.min(delta / 1000, 0.1); // never fast-forward after a stall
-    if (input.active()) {
-      accumulator += dt;
-      while (accumulator >= SIM_DT) {
-        previousState = state;
-        state = step(state, input.sample(), LEVEL);
-        accumulator -= SIM_DT;
-      }
-    }
-    rig(previousState, state, input.active() ? accumulator / SIM_DT : 1, input.look, motion, input.active() ? dt : 0);
+    const [previous, current] = session.view();
+    rig(previous, current, simulate ? accumulator / SIM_DT : 1, input.look, motion, simulate ? dt : 0);
   }
+  drawRemotes(session.remotes());
   scene.render();
 
   if (!startupMs) {
@@ -153,10 +160,12 @@ engine.runRenderLoop(() => {
   }
   if (now - lastUpdate > 500) {
     lastUpdate = now;
+    const state = session.state();
     panel.stats(
       `${engine.isWebGPU ? "WebGPU" : "WebGL2"} | ${engine.getFps().toFixed(0)} FPS${bench ? " | BENCHMARKING" : ""}\n` +
         `CPU ${sceneStats.frameTimeCounter.lastSecAverage.toFixed(1)} ms | GPU ${gpuMs() > 0 ? gpuMs().toFixed(1) + " ms" : "n/a"}\n` +
         `${engine.getRenderWidth()}x${engine.getRenderHeight()} | ${sceneStats.drawCallsCounter.current} draws\n` +
+        `${session.describe()}\n` +
         `pos ${state.x.toFixed(2)} ${state.y.toFixed(2)} ${state.z.toFixed(2)} | ${Math.hypot(state.vx, state.vz).toFixed(1)} m/s${state.crouched ? " crouched" : ""}\n` +
         `start ${startupMs} ms\n${gpuName()}`,
     );
