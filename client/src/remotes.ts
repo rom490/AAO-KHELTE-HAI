@@ -16,6 +16,7 @@ export function createRemotes(scene: Scene) {
     return m;
   };
   const teams = [material("teamA", new Color3(0.2, 0.45, 0.9)), material("teamB", new Color3(0.9, 0.45, 0.15))];
+  const targetMaterial = material("target", new Color3(0.5, 0.5, 0.5));
   const visorMaterial = material("visor", new Color3(0.05, 0.05, 0.05));
   const bodies = new Map<string, Mesh>();
 
@@ -27,7 +28,7 @@ export function createRemotes(scene: Scene) {
       let body = bodies.get(id);
       if (!body) {
         body = CreateCapsule("player", { height: PLAYER.height, radius: PLAYER.radius }, scene);
-        body.material = teams[slot % 2];
+        body.material = slot < 0 ? targetMaterial : teams[slot % 2];
         const visor = CreateBox("visor", { width: 0.45, height: 0.14, depth: 0.2 }, scene);
         visor.material = visorMaterial;
         visor.parent = body;

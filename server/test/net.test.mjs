@@ -5,9 +5,10 @@ import { Client } from "@colyseus/sdk";
 import { PLAYER, delayQueue, interpolate, parseInput, ROOM_NAME } from "@game/shared";
 import { startServer } from "../dist/app.js";
 import { PlayerSim } from "../dist/playerSim.js";
+import { MAX_REWIND_MS, rewind } from "../dist/rewind.js";
 
 const PORT = 2999;
-const input = (seq, extra = {}) => ({ seq, forward: 0, right: 0, yaw: 0, jump: false, crouch: false, ...extra });
+const input = (seq, extra = {}) => ({ seq, forward: 0, right: 0, yaw: 0, pitch: 0, view: 0, jump: false, crouch: false, fire: false, reload: false, ads: false, ...extra });
 
 test("parseInput rejects malformed packets and drops extra fields", () => {
   for (const bad of [null, 5, "x", {}, input(0), input(1.5), input(1, { forward: 2 }), input(1, { yaw: NaN }), input(1, { jump: 1 })]) {
@@ -25,6 +26,39 @@ test("flooding or replaying inputs does not move a player faster", () => {
     sim.update(1 / 30);
   }
   assert.ok(sim.state.z + 8 <= PLAYER.speed * 2.01, `moved ${sim.state.z + 8}`);
+});
+
+test("flooding fire inputs cannot beat the fire rate or the magazine", () => {
+  const sim = new PlayerSim(0, -8);
+  let seq = 0, shots = 0;
+  const flood = (seconds) => {
+    for (let tick = 0; tick < seconds * 30; tick++) {
+      for (let i = 0; i < 20; i++) sim.push(input(++seq, { fire: true }));
+      shots += sim.update(1 / 30).length;
+    }
+  };
+  flood(2);
+  assert.ok(shots <= 22, `${shots} shots in 2 s`);
+  flood(10);
+  assert.equal(shots, 30);
+});
+
+test("death stops shooting; respawn restores health and ammo", () => {
+  const sim = new PlayerSim(0, -8);
+  assert.equal(sim.damage(70), false);
+  assert.equal(sim.damage(70), true);
+  sim.push(input(1, { fire: true }));
+  assert.equal(sim.update(1 / 30).length, 0);
+  sim.update(3.1);
+  assert.deepEqual([sim.health, sim.fighter.gun.ammo], [100, 30]);
+});
+
+test("lag compensation rewinds, but only within the limit", () => {
+  const history = [0, 100, 200, 300, 400, 500, 600].map((time) => ({ time, x: time / 100, y: 0, z: 0, yaw: 0, crouched: false }));
+  assert.equal(rewind(history, 450, 600).x, 4.5);
+  assert.equal(rewind(history, 1, 600).x, (600 - MAX_REWIND_MS) / 100);
+  assert.equal(rewind(history, 9999, 600).x, 6);
+  assert.equal(rewind(history, 0, 600).x, 6);
 });
 
 test("interpolation blends, turns the short way and holds the ends", () => {
@@ -54,7 +88,8 @@ after(async () => { await server.gracefullyShutdown(false); setTimeout(() => pro
 async function join() {
   const room = await new Client(`http://127.0.0.1:${PORT}`).joinOrCreate(ROOM_NAME);
   room.reconnection.minUptime = 0;
-  const player = { room, snap: null, pong: null, seq: 0, left: null };
+  const player = { room, snap: null, pong: null, seq: 0, left: null, shots: [] };
+  room.onMessage("shot", (e) => player.shots.push(e));
   room.onMessage("snap", (s) => (player.snap = s));
   room.onMessage("pong", (p) => (player.pong = p));
   room.onLeave((code) => (player.left = code));
@@ -81,7 +116,7 @@ test("two clients: authoritative movement, bad packets, drop, reconnect, leave",
   const distance = Math.hypot(moved.x - start.x, moved.z - start.z);
   assert.ok(distance > 2.5 && distance < 4.5, `distance ${distance}`);
   assert.equal(moved.yaw, 0.5);
-  assert.equal(moved.health, undefined);
+  assert.equal(moved.health, 100, "client-supplied health is ignored");
   assert.equal(a.snap.ack, a.seq);
 
   for (let i = 0; i < 3; i++) { a.room.send("input", { seq: "x" }); a.room.send("teleport", { x: 0 }); a.room.send("ping", "no"); }
@@ -107,4 +142,31 @@ test("two clients: authoritative movement, bad packets, drop, reconnect, leave",
   assert.equal(b.left, 4002, "invalid packets should kick");
   assert.equal(a.snap.players.length, 1, "kicked player must not keep a slot");
   await a.room.leave();
+});
+
+test("two clients: the server decides hits, damage and ammo", async () => {
+  const a = await join(), b = await join();
+  await sleep(300);
+  // B stands 1 m to A's right; A aims at its chest.
+  const aim = { yaw: Math.PI / 2, pitch: 0.57, ads: true };
+  await a.walk(300, aim);
+  a.room.send("hit", { target: b.room.sessionId, damage: 999 });
+  await sleep(200);
+  assert.equal(b.me().health, 100, "a claimed hit must do nothing");
+
+  a.room.send("input", input(++a.seq, { ...aim, fire: true })); // one step on the trigger
+  await a.walk(200, aim);
+  assert.equal(b.me().health, 75);
+  assert.equal(a.snap.gun.ammo, 29);
+  assert.equal(b.shots.length, 1);
+  assert.deepEqual([b.shots[0].shooter, b.shots[0].target, b.shots[0].surface], [a.room.sessionId, b.room.sessionId, "body"]);
+
+  await a.walk(800, { ...aim, fire: true });
+  await sleep(200);
+  assert.equal(b.me().health, 0);
+  assert.equal(a.shots.filter((s) => s.killed).length, 1);
+  await sleep(3300);
+  assert.equal(b.me().health, 100);
+  await a.room.leave();
+  await b.room.leave();
 });

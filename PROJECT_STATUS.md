@@ -1,4 +1,4 @@
-# AAO KHELTE HAI: status (2026-12-26, M3)
+# AAO KHELTE HAI: status (2026-12-27, M4)
 
 Standalone desktop-browser 3v3 tactical FPS, bodycam-inspired. No reused BODYCAM content.
 
@@ -63,24 +63,36 @@ Measured (one cloud machine, loopback, two headless Chromium pages):
 `npm test` 15/15, including two SDK clients: movement, bad packets, drop, reconnect, kick.
 Browser test: join, see each other, lag, socket drop, server restart, no-server fallback.
 
+## M4: one test rifle
+Controls: left mouse fire, right mouse aim, R reload. Firing with rounds left cancels a reload.
+Data in shared/weapon.ts: 600 rpm, 30 + 90 rounds, 2.2 s reload, 25 body / 70 head.
+Shared: weapon.ts (state, recoil), combat.ts (step, ray hits). Server: rewind.ts (lag
+compensation, max 400 ms), health, respawn after 3 s. Client: viewModel.ts, impacts.ts,
+audio.ts (synthesized placeholders), hud.ts. All art is primitives. Protocol version 2.
+The client sends fire/reload/aim buttons only. Offline (hosted site) has one static practice target.
+
+Tests (cloud): `npm test` 26/26 (fire rate, empty magazine, reload and interruption, recoil,
+flooding, claimed hits ignored, damage, death, respawn, rewind limit). Headless browser: fire,
+reload, interrupt, aim, two clients hit each other with and without lag=150&jitter=30.
+
 ## Known issues
-- Never tested between two computers or over the internet.
-- Server is not hosted, so the deployed site is single-player.
-- Players do not collide with each other.
-- A new id is given after page reload or a drop longer than the held slot.
-- While reconnecting the local player is frozen.
-- A hidden or minimised tab stops sending input.
-- No measurement on a real GPU yet; feel not playtested with real mouse and keyboard.
-- Below 10 FPS the local game runs in slow motion. Barrels collide as squares.
-- Main JS chunk about 1.69 MB (423 kB gzip), over Vite's 500 kB warning.
-- Visuals are placeholders.
+- Handling and sound not playtested with a real mouse and speakers.
+- Spread and recoil are predictable by design, so a modified client could cancel them. Not anti-cheat.
+- A client can pick any rewind time within 400 ms.
+- You can be hit up to 400 ms after moving behind cover.
+- Muzzle flash is mostly hidden by the rifle while aiming.
+- No death animation; everyone can damage everyone (no teams until M5).
+- Never tested between two computers. Server not hosted, so the live site is single-player.
+- No measurement on a real GPU yet. Below 10 FPS the game runs in slow motion.
+- Hidden tabs stop sending input. Players do not collide. Barrels collide as squares.
+- Main JS chunk about 1.73 MB (438 kB gzip), over Vite's 500 kB warning.
 
 ## Next
-Playtest two windows on the dev laptop. M4 (one weapon, server-validated hits) needs approval.
+Playtest the rifle. Decide server hosting (Durable Objects port would be an architecture change).
+M5 rounds/teams/lobby needs approval.
 
 ## Later
-M5 rounds/teams/lobby (6-client load test), M6 accounts/stats, M7 first map, art, audio,
-M8 deploy/optimize.
+M6 accounts/stats, M7 first map, art, audio, M8 deploy/optimize.
 
 ## Deployment
 - Client: Cloudflare Worker `aao-khelte-hai` (static assets, wrangler.jsonc), auto-deploys on push to main.

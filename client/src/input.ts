@@ -2,12 +2,12 @@
 export function createInput(canvas: HTMLCanvasElement, onActive: (active: boolean, note: string) => void) {
   const keys = new Set<string>();
   const look = { yaw: 0, pitch: 0 };
-  let jumpQueued = false;
+  let jumpQueued = false, fireQueued = false, reloadQueued = false, fireHeld = false, adsHeld = false;
   let active = false;
   let sensitivity = 1;
   const maxPitch = (85 * Math.PI) / 180;
 
-  const clear = () => { keys.clear(); jumpQueued = false; };
+  const clear = () => { keys.clear(); jumpQueued = fireQueued = reloadQueued = fireHeld = adsHeld = false; };
 
   async function lock() {
     (document.activeElement as HTMLElement | null)?.blur();
@@ -42,6 +42,17 @@ export function createInput(canvas: HTMLCanvasElement, onActive: (active: boolea
     e.preventDefault();
     keys.add(e.code);
     if (e.code === "Space" && !e.repeat) jumpQueued = true;
+    if (e.code === "KeyR" && !e.repeat) reloadQueued = true;
+  });
+  // The click that captures the mouse does not fire: it arrives before `active`.
+  document.addEventListener("mousedown", (e) => {
+    if (!active) return;
+    if (e.button === 0) fireHeld = fireQueued = true;
+    if (e.button === 2) adsHeld = true;
+  });
+  document.addEventListener("mouseup", (e) => {
+    if (e.button === 0) fireHeld = false;
+    if (e.button === 2) adsHeld = false;
   });
   window.addEventListener("keyup", (e) => keys.delete(e.code));
   const lost = () => { clear(); if (active) document.exitPointerLock(); };
@@ -53,12 +64,16 @@ export function createInput(canvas: HTMLCanvasElement, onActive: (active: boolea
   return {
     look,
     active: () => active,
+    aiming: () => adsHeld,
     sensitivity: (value: number) => (sensitivity = value),
-    /** Input for one simulation step. A jump press is consumed once. */
+    /** Input for one simulation step. Quick presses are kept until a step consumes them. */
     sample() {
-      const jump = jumpQueued;
-      jumpQueued = false;
-      return { forward: axis("KeyW", "KeyS"), right: axis("KeyD", "KeyA"), yaw: look.yaw, jump, crouch: keys.has("KeyC") };
+      const jump = jumpQueued, reload = reloadQueued, fire = fireHeld || fireQueued;
+      jumpQueued = reloadQueued = fireQueued = false;
+      return {
+        forward: axis("KeyW", "KeyS"), right: axis("KeyD", "KeyA"), yaw: look.yaw, pitch: look.pitch,
+        jump, crouch: keys.has("KeyC"), fire, reload, ads: adsHeld,
+      };
     },
   };
 }

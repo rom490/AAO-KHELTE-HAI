@@ -1,11 +1,24 @@
 import { Client, type Room } from "@colyseus/sdk";
 import {
-  LEVEL, MAX_PLAYERS, ROOM_NAME, delayQueue, interpolate, spawn, step,
-  type InputMessage, type MoveInput, type Pong, type Pose, type Snapshot,
+  LEVEL, MAX_HEALTH, MAX_PLAYERS, ROOM_NAME, SIM_DT, delayQueue, interpolate, newGun, spawn, stepFighter, trace,
+  type Fighter, type Impact, type InputMessage, type Pong, type Pose, type ShotEvent, type Snapshot, type Target, type Vec,
 } from "@game/shared";
 
 const RETRY_MS = 3000;
 const MAX_PENDING = 240;
+
+export type LocalInput = Omit<InputMessage, "seq" | "view">;
+
+/** Something to shoot when playing alone, e.g. on the hosted site. Not a player or a bot. */
+export const PRACTICE_TARGET: Target = { id: "target", x: 1.5, y: 0, z: 0, crouched: false };
+
+export interface Events {
+  /** a round left the barrel (predicted) */
+  fired(origin: Vec, impact: Impact): void;
+  dry(): void;
+  /** the server's (or, offline, the local) result for any shot */
+  shot(event: ShotEvent, mine: boolean): void;
+}
 
 export interface Options { url: string | null; lag: number; jitter: number; interpolation: number }
 
@@ -13,19 +26,20 @@ export interface Options { url: string | null; lag: number; jitter: number; inte
  * Local player state plus the optional server link. Without a server it is plain
  * single-player. With one, inputs are predicted locally and corrected by snapshots.
  */
-export function createSession(options: Options) {
+export function createSession(options: Options, events: Events) {
   let room: Room | null = null;
   let online = false;
   let status = options.url ? "connecting" : "offline";
-  let state = spawn();
-  let previous = state;
+  let fighter: Fighter = { move: spawn(), gun: newGun() };
+  let previous = fighter.move;
+  let health = MAX_HEALTH;
   let seq = 0;
   let ping = 0;
   let pong: Pong | null = null;
   let clock: number | null = null; // server time minus local time
   let pending: InputMessage[] = [];
   const offset = { x: 0, y: 0, z: 0 }; // hides small corrections from the camera
-  const remotes = new Map<string, { slot: number; connected: boolean; poses: Pose[] }>();
+  const remotes = new Map<string, { slot: number; connected: boolean; alive: boolean; poses: Pose[] }>();
   const up = delayQueue(options.lag, options.jitter);
   const down = delayQueue(options.lag, options.jitter);
 
@@ -42,10 +56,14 @@ export function createSession(options: Options) {
     const seen = new Set<string>();
     for (const player of snap.players) {
       if (player.id === room!.sessionId) {
-        const before = state;
+        const before = fighter.move;
+        const alive = player.health > 0;
         pending = pending.filter((i) => i.seq > snap.ack);
-        const { id, slot, yaw, connected, ...server } = player;
-        state = pending.reduce((s, i) => step(s, i, LEVEL), server);
+        const { id, slot, yaw, connected, health: hp, ...move } = player;
+        health = hp;
+        // Server state plus the inputs it has not seen yet. Replays make no effects.
+        fighter = pending.reduce<Fighter>((f, i) => (alive ? stepFighter(f, i, LEVEL, SIM_DT).fighter : f), { move, gun: snap.gun });
+        const state = fighter.move;
         const dx = before.x - state.x, dy = before.y - state.y, dz = before.z - state.z;
         const large = Math.hypot(dx, dy, dz) > 1.5;
         offset.x = large ? 0 : offset.x + dx;
@@ -55,7 +73,8 @@ export function createSession(options: Options) {
         continue;
       }
       seen.add(player.id);
-      const remote = remotes.get(player.id) ?? { slot: player.slot, connected: true, poses: [] };
+      const remote = remotes.get(player.id) ?? { slot: player.slot, connected: true, alive: true, poses: [] };
+      remote.alive = player.health > 0;
       remote.connected = player.connected;
       remote.poses.push({ time: snap.time, x: player.x, y: player.y, z: player.z, yaw: player.yaw, crouched: player.crouched });
       if (remote.poses.length > 60) remote.poses.shift();
@@ -84,6 +103,7 @@ export function createSession(options: Options) {
       const later = <T>(handle: (message: T) => void) => (message: T) =>
         down.push(performance.now(), () => { if (room === joined) handle(message); });
       joined.onMessage("snap", later(receive));
+      joined.onMessage("shot", later((e: ShotEvent) => events.shot(e, e.shooter === joined.sessionId)));
       joined.onMessage("pong", later((m: Pong) => { pong = m; ping = performance.now() - m.t; }));
       joined.onDrop(() => { online = false; status = "reconnecting"; reset(); });
       joined.onReconnect(() => { online = true; status = "online"; reset(); });
@@ -92,6 +112,7 @@ export function createSession(options: Options) {
         online = false;
         room = null;
         remotes.clear();
+        health = MAX_HEALTH;
         status = `disconnected (${code}), retrying`;
         setTimeout(() => void connect(client), RETRY_MS);
       });
@@ -107,19 +128,40 @@ export function createSession(options: Options) {
     setInterval(() => { if (online) send("ping", performance.now()); }, 1000);
   }
 
+  const serverTime = () => (clock === null ? 0 : performance.now() + clock - options.interpolation);
+  /** What the local player currently sees, used only to predict where a round lands. */
+  const visibleTargets = (): Target[] => {
+    if (!online) return options.url ? [] : [PRACTICE_TARGET];
+    const time = serverTime();
+    return [...remotes].flatMap(([id, r]) => {
+      const pose = r.alive ? interpolate(r.poses, time) : null;
+      return pose ? [{ id, ...pose }] : [];
+    });
+  };
+
   return {
     online: () => online,
-    /** One fixed simulation step: predict locally, and tell the server the input only. */
-    step(input: MoveInput) {
-      previous = state;
+    health: () => health,
+    gun: () => fighter.gun,
+    /** One fixed simulation step: predict locally, and send the server the input only. */
+    step(input: LocalInput) {
+      previous = fighter.move;
       if (online) {
-        const message = { ...input, seq: ++seq };
+        const message = { ...input, seq: ++seq, view: Math.max(0, serverTime()) };
         pending.push(message);
         if (pending.length > MAX_PENDING) pending.shift();
         send("input", message);
       }
       // While reconnecting, hold still instead of predicting moves the server never sees.
-      if (online || status === "offline" || !room) state = step(state, input, LEVEL);
+      if (health <= 0 || (!online && room)) return;
+      const result = stepFighter(fighter, input, LEVEL, SIM_DT);
+      fighter = result.fighter;
+      if (result.dry) events.dry();
+      if (result.shot) {
+        const impact = trace(result.shot, LEVEL, visibleTargets());
+        events.fired(result.shot.origin, impact);
+        if (!online) events.shot({ ...impact, shooter: "", origin: result.shot.origin, killed: false }, true);
+      }
     },
     update(seconds: number) {
       const now = performance.now();
@@ -129,16 +171,17 @@ export function createSession(options: Options) {
       offset.x *= keep; offset.y *= keep; offset.z *= keep;
     },
     /** Skip render interpolation after a pause. */
-    hold: () => (previous = state),
-    state: () => state,
+    hold: () => (previous = fighter.move),
+    state: () => fighter.move,
     /** Previous and current state with the correction offset applied, for the camera. */
     view() {
-      const shift = (s: typeof state) => ({ ...s, x: s.x + offset.x, y: s.y + offset.y, z: s.z + offset.z });
-      return [shift(previous), shift(state)] as const;
+      const shift = (s: Fighter["move"]) => ({ ...s, x: s.x + offset.x, y: s.y + offset.y, z: s.z + offset.z });
+      return [shift(previous), shift(fighter.move)] as const;
     },
     remotes() {
-      const time = clock === null ? 0 : performance.now() + clock - options.interpolation;
-      return [...remotes].map(([id, r]) => ({ id, slot: r.slot, connected: r.connected, pose: interpolate(r.poses, time) }));
+      if (!options.url) return [{ id: PRACTICE_TARGET.id, slot: -1, connected: true, pose: { time: 0, yaw: Math.PI, ...PRACTICE_TARGET } }];
+      const time = serverTime();
+      return [...remotes].map(([id, r]) => ({ id, slot: r.slot, connected: r.connected, pose: r.alive ? interpolate(r.poses, time) : null }));
     },
     describe() {
       if (!options.url) return "offline (no server configured)";

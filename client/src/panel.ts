@@ -6,6 +6,7 @@ interface Handlers {
   motion(value: number): void;
   sensitivity(value: number): void;
   fov(value: number): void;
+  volume(value: number): void;
   benchmark(): void;
 }
 
@@ -22,6 +23,7 @@ export function createPanel(initial: Preset, motion: number, on: Handlers) {
     <label>Camera motion <input id="motion" type="range" min="0" max="1" step="0.1" value="${motion}"></label><br>
     <label>Sensitivity <input id="sensitivity" type="range" min="0.2" max="3" step="0.1" value="1"></label><br>
     <label>Field of view <input id="fov" type="range" min="55" max="85" step="1" value="70"></label><br>
+    <label>Volume <input id="volume" type="range" min="0" max="1" step="0.05" value="0.3"></label><br>
     <button id="bench">Run 12 s benchmark</button>
     <textarea id="result" readonly hidden rows="12" style="width:100%;margin-top:6px"></textarea>
     <div>H hides this panel</div>`;
@@ -35,7 +37,7 @@ export function createPanel(initial: Preset, motion: number, on: Handlers) {
     el("scaleValue").textContent = `${Math.round(Number(scale.value) * 100)}%`;
     on.scale(Number(scale.value));
   };
-  const sliders = (["motion", "sensitivity", "fov"] as const).map((id) => {
+  const sliders = (["motion", "sensitivity", "fov", "volume"] as const).map((id) => {
     const input = el<HTMLInputElement>(id);
     input.oninput = () => on[id](Number(input.value));
     return input;

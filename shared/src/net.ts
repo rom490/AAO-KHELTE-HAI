@@ -1,15 +1,25 @@
+import type { Impact, Vec } from "./combat.js";
 import type { MoveInput, MoveState } from "./movement.js";
+import type { GunState, Trigger } from "./weapon.js";
 
 export const ROOM_NAME = "test";
 export const MAX_PLAYERS = 6;
 
 /** Client → server: "input" (one per simulation step) and "ping". Never positions, hits or health. */
-export interface InputMessage extends MoveInput { seq: number }
+export interface InputMessage extends Omit<MoveInput, "ads">, Trigger {
+  seq: number;
+  pitch: number;
+  /** server time of the remote players on screen; the server bounds how far it rewinds */
+  view: number;
+}
 
-export interface PlayerSnapshot extends MoveState { id: string; slot: number; yaw: number; connected: boolean }
+export interface PlayerSnapshot extends MoveState { id: string; slot: number; yaw: number; connected: boolean; health: number }
 
 /** Server → client "snap": `time` is server ms, `ack` the last input applied for the receiver. */
-export interface Snapshot { time: number; ack: number; players: PlayerSnapshot[] }
+export interface Snapshot { time: number; ack: number; players: PlayerSnapshot[]; gun: GunState }
+
+/** Server → all "shot": the authoritative result of one round. */
+export interface ShotEvent extends Impact { shooter: string; origin: Vec; killed: boolean }
 
 export interface Pong { t: number; tickHz: number; tickP95: number }
 
@@ -20,8 +30,11 @@ export function parseInput(raw: unknown): InputMessage | null {
   const number = (v: unknown, limit: number): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= limit;
   if (!Number.isSafeInteger(m.seq) || (m.seq as number) < 1) return null;
   if (!number(m.forward, 1) || !number(m.right, 1) || !number(m.yaw, 100)) return null;
-  if (typeof m.jump !== "boolean" || typeof m.crouch !== "boolean") return null;
-  return { seq: m.seq as number, forward: m.forward, right: m.right, yaw: m.yaw, jump: m.jump, crouch: m.crouch };
+  if (!number(m.pitch, 1.6) || !number(m.view, 1e12) || m.view < 0) return null;
+  const { jump, crouch, fire, reload, ads } = m;
+  if (typeof jump !== "boolean" || typeof crouch !== "boolean" || typeof fire !== "boolean") return null;
+  if (typeof reload !== "boolean" || typeof ads !== "boolean") return null;
+  return { seq: m.seq as number, forward: m.forward, right: m.right, yaw: m.yaw, pitch: m.pitch, view: m.view, jump, crouch, fire, reload, ads };
 }
 
 export interface Pose { time: number; x: number; y: number; z: number; yaw: number; crouched: boolean }

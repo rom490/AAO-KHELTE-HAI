@@ -19,6 +19,8 @@ export interface MoveInput {
   yaw: number; // radians
   jump: boolean;
   crouch: boolean;
+  /** aiming down sights: slower */
+  ads?: boolean;
 }
 
 export interface MoveState {
@@ -56,7 +58,7 @@ export function step(prev: MoveState, input: MoveInput, level: readonly Box[], d
   const length = Math.hypot(f, r);
   if (length > 1) { f /= length; r /= length; }
   const yaw = finite(input.yaw);
-  const speed = s.crouched ? PLAYER.crouchSpeed : PLAYER.speed;
+  const speed = (s.crouched ? PLAYER.crouchSpeed : PLAYER.speed) * (input.ads ? 0.6 : 1);
   const tx = (Math.sin(yaw) * f + Math.cos(yaw) * r) * speed;
   const tz = (Math.cos(yaw) * f - Math.sin(yaw) * r) * speed;
   if (s.grounded || length > 0) {

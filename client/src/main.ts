@@ -1,14 +1,18 @@
 import { EngineInstrumentation } from "@babylonjs/core/Instrumentation/engineInstrumentation";
 import { SceneInstrumentation } from "@babylonjs/core/Instrumentation/sceneInstrumentation";
 import { PROTOCOL_VERSION, SIM_DT } from "@game/shared";
+import { createAudio } from "./audio";
 import { createCameraRig } from "./cameraRig";
 import { applyPreset, type Preset } from "./effects";
 import { createEngine } from "./engine";
+import { createHud } from "./hud";
+import { createImpacts } from "./impacts";
 import { createInput } from "./input";
 import { createPanel } from "./panel";
 import { createRemotes } from "./remotes";
 import { createScene } from "./scene";
 import { createSession, sessionOptions } from "./session";
+import { createViewModel } from "./viewModel";
 
 const WARMUP_MS = 2000;
 const MEASURE_MS = 10000;
@@ -35,20 +39,48 @@ document.body.append(crosshair);
 function showPause(active: boolean, note = "") {
   overlay.hidden = active;
   crosshair.hidden = !active;
-  overlay.innerText = `${note || "Click to play"}\nWASD move · Mouse look · Space jump · C crouch\nEsc pause · H hide panel`;
+  overlay.innerText = `${note || "Click to play"}\nWASD move · Space jump · C crouch · Left fire · Right aim · R reload\nEsc pause · H hide panel`;
 }
 showPause(false);
 
-const session = createSession(sessionOptions());
+const audio = createAudio();
+const hud = createHud();
+const impacts = createImpacts(scene);
+const weapon = createViewModel(scene, camera);
+const session = createSession(sessionOptions(), {
+  fired(origin, impact) {
+    weapon.fire();
+    impacts.add(origin, impact, true);
+    audio.play("shot");
+  },
+  dry: () => audio.play("dry"),
+  shot(event, mine) {
+    // Own tracer and mark were predicted; only the hit is confirmed here.
+    if (mine) {
+      if (event.target) {
+        hud.hit(event.surface === "head", event.killed);
+        audio.play("hit");
+      }
+      return;
+    }
+    impacts.add(event.origin, event, true);
+    const p = session.state();
+    audio.play("shot", Math.hypot(event.origin[0] - p.x, event.origin[2] - p.z));
+  },
+});
 const drawRemotes = createRemotes(scene);
 if (import.meta.env.DEV) Object.assign(window, { session });
 let accumulator = 0;
+let shownKick = { up: 0, right: 0 };
+let fov = camera.fov;
+let reloading = false;
 const input = createInput(canvas, (active, note) => {
   accumulator = 0;
   session.hold();
   showPause(active, note || (active ? "" : "Paused. Click to resume"));
 });
 const rig = createCameraRig(camera);
+let sensitivity = 1;
 
 let bench: { start: number; frames: number[]; cpu: number[]; gpu: number[] } | null = null;
 
@@ -77,8 +109,9 @@ const panel = createPanel(preset, motion, {
     engine.setHardwareScalingLevel(1 / value);
   },
   motion: (value) => (motion = value),
-  sensitivity: (value) => input.sensitivity(value),
-  fov: (value) => (camera.fov = (value * Math.PI) / 180),
+  sensitivity: (value) => (sensitivity = value),
+  fov: (value) => (fov = (value * Math.PI) / 180),
+  volume: (value) => audio.volume(value),
   benchmark() {
     bench = { start: performance.now(), frames: [], cpu: [], gpu: [] };
     panel.busy(true);
@@ -135,13 +168,31 @@ engine.runRenderLoop(() => {
       accumulator -= SIM_DT;
     }
   }
+  const gun = session.gun();
+  if (gun.reload > 0 !== reloading) {
+    reloading = gun.reload > 0;
+    audio.play(reloading ? "reload" : "reloaded");
+  }
+  const smooth = 1 - Math.exp(-30 * dt);
+  shownKick.up += (gun.kickUp - shownKick.up) * smooth;
+  shownKick.right += (gun.kickRight - shownKick.right) * smooth;
+  camera.fov = fov * (1 - 0.25 * gun.ads);
+  input.sensitivity(sensitivity * (1 - 0.25 * gun.ads));
+  crosshair.hidden = !input.active() || input.aiming();
   if (bench) {
     // Fixed camera path, so benchmark runs are comparable.
     animate((now - bench.start) / 1000, motion > 0);
   } else {
     const [previous, current] = session.view();
-    rig(previous, current, simulate ? accumulator / SIM_DT : 1, input.look, motion, simulate ? dt : 0);
+    const aim = { yaw: input.look.yaw + shownKick.right, pitch: input.look.pitch - shownKick.up };
+    // Head motion nearly stops on the sights, to keep the picture steady.
+    rig(previous, current, simulate ? accumulator / SIM_DT : 1, aim, motion * (1 - 0.8 * gun.ads), simulate ? dt : 0);
   }
+  const me = session.state();
+  weapon.visible(!bench && session.health() > 0);
+  weapon.update(gun, input.look, me.grounded ? Math.hypot(me.vx, me.vz) : 0, motion, dt);
+  impacts.update(dt);
+  if (hud.update(gun, session.health(), dt)) audio.play("hurt");
   drawRemotes(session.remotes());
   scene.render();
 
