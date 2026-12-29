@@ -18,6 +18,10 @@ export const LEVEL: Box[] = [
   // pillars and overhead beam
   ...[-5, 0, 5].map((x) => box("concrete", x, 0, 6, 0.5, 3.6, 0.5)),
   box("metal", 0, 3.575, 6, 10.5, 0.25, 0.4),
+  // mid cover, so the two spawns cannot see each other
+  box("concrete", 0, 0, -3.5, 3.2, 2.2, 0.4),
+  box("concrete", -4, 0, 2, 2.6, 2.2, 0.4),
+  box("concrete", 1.2, 0, 4, 2.2, 2.2, 0.4),
   // crates
   box("wood", -3, 0, -1, 1.1, 1.1, 1.1),
   box("wood", -3.2, 0, 0.2, 0.8, 0.8, 0.8),

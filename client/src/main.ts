@@ -7,6 +7,7 @@ import { applyPreset, type Preset } from "./effects";
 import { createEngine } from "./engine";
 import { createHud } from "./hud";
 import { createImpacts } from "./impacts";
+import { createMatchHud } from "./matchHud";
 import { createInput } from "./input";
 import { createPanel } from "./panel";
 import { createRemotes } from "./remotes";
@@ -21,7 +22,7 @@ document.body.style.margin = "0";
 document.body.style.overflow = "hidden";
 
 const { engine, canvas } = await createEngine();
-const { scene, camera, sun, casters, animate } = createScene(engine);
+const { scene, camera, sun, casters, animate, showBomb } = createScene(engine);
 
 let preset: Preset = "medium";
 let scale = 1;
@@ -39,7 +40,7 @@ document.body.append(crosshair);
 function showPause(active: boolean, note = "") {
   overlay.hidden = active;
   crosshair.hidden = !active;
-  overlay.innerText = `${note || "Click to play"}\nWASD move · Space jump · C crouch · Left fire · Right aim · R reload\nEsc pause · H hide panel`;
+  overlay.innerText = `${note || "Click to play"}\nWASD move · Space jump · C crouch · Left fire · Right aim · R reload · E plant/defuse\nEsc pause · H hide panel`;
 }
 showPause(false);
 
@@ -67,7 +68,12 @@ const session = createSession(sessionOptions(), {
     const p = session.state();
     audio.play("shot", Math.hypot(event.origin[0] - p.x, event.origin[2] - p.z));
   },
+  round(yaw) {
+    input.look.yaw = yaw;
+    input.look.pitch = 0;
+  },
 });
+const matchHud = createMatchHud({ ready: (v) => session.ready(v), team: (v) => session.team(v) });
 const drawRemotes = createRemotes(scene);
 if (import.meta.env.DEV) Object.assign(window, { session });
 let accumulator = 0;
@@ -194,6 +200,9 @@ engine.runRenderLoop(() => {
   impacts.update(dt);
   if (hud.update(gun, session.health(), dt)) audio.play("hurt");
   drawRemotes(session.remotes());
+  const match = session.match();
+  showBomb(match?.bomb ?? null);
+  matchHud.update(match, session.players(), session.id());
   scene.render();
 
   if (!startupMs) {

@@ -8,7 +8,9 @@ import { PlayerSim } from "../dist/playerSim.js";
 import { MAX_REWIND_MS, rewind } from "../dist/rewind.js";
 
 const PORT = 2999;
-const input = (seq, extra = {}) => ({ seq, forward: 0, right: 0, yaw: 0, pitch: 0, view: 0, jump: false, crouch: false, fire: false, reload: false, ads: false, ...extra });
+// Never faster than 60 Hz: Node truncates 1000/60 to 16 ms, and the server queues the excess.
+const INPUT_MS = 17;
+const input = (seq, extra = {}) => ({ seq, forward: 0, right: 0, yaw: 0, pitch: 0, view: 0, jump: false, crouch: false, fire: false, reload: false, ads: false, use: false, ...extra });
 
 test("parseInput rejects malformed packets and drops extra fields", () => {
   for (const bad of [null, 5, "x", {}, input(0), input(1.5), input(1, { forward: 2 }), input(1, { yaw: NaN }), input(1, { jump: 1 })]) {
@@ -43,14 +45,17 @@ test("flooding fire inputs cannot beat the fire rate or the magazine", () => {
   assert.equal(shots, 30);
 });
 
-test("death stops shooting; respawn restores health and ammo", () => {
+test("eliminated players cannot act until reset; freeze blocks movement and fire", () => {
   const sim = new PlayerSim(0, -8);
   assert.equal(sim.damage(70), false);
   assert.equal(sim.damage(70), true);
   sim.push(input(1, { fire: true }));
   assert.equal(sim.update(1 / 30).length, 0);
-  sim.update(3.1);
+  sim.reset(0, -8);
   assert.deepEqual([sim.health, sim.fighter.gun.ammo], [100, 30]);
+  sim.push(input(2, { forward: 1, fire: true }));
+  assert.equal(sim.update(1 / 30, "freeze").length, 0);
+  assert.equal(sim.state.z, -8);
 });
 
 test("lag compensation rewinds, but only within the limit", () => {
@@ -82,7 +87,9 @@ test("latency queue delays and never reorders", () => {
 });
 
 let server;
-before(async () => { server = await startServer(PORT, "127.0.0.1"); });
+before(async () => {
+  server = await startServer(PORT, "127.0.0.1", { freezeSeconds: 0.5, plantSeconds: 0.5, defuseSeconds: 0.5, endSeconds: 0.5, matchEndSeconds: 1, roundsToWin: 2 });
+});
 after(async () => { await server.gracefullyShutdown(false); setTimeout(() => process.exit(), 100); });
 
 async function join() {
@@ -97,7 +104,7 @@ async function join() {
   player.other = (o) => player.snap?.players.find((p) => p.id === o.room.sessionId);
   player.walk = async (ms, extra) => {
     const end = Date.now() + ms;
-    while (Date.now() < end) { room.send("input", input(++player.seq, extra)); await sleep(1000 / 60); }
+    while (Date.now() < end) { room.send("input", input(++player.seq, extra)); await sleep(INPUT_MS); }
   };
   return player;
 }
@@ -144,29 +151,83 @@ test("two clients: authoritative movement, bad packets, drop, reconnect, leave",
   await a.room.leave();
 });
 
-test("two clients: the server decides hits, damage and ammo", async () => {
+test("two clients play a full match: walk, shoot, plant, defuse", async () => {
   const a = await join(), b = await join();
   await sleep(300);
-  // B stands 1 m to A's right; A aims at its chest.
-  const aim = { yaw: Math.PI / 2, pitch: 0.57, ads: true };
-  await a.walk(300, aim);
-  a.room.send("hit", { target: b.room.sessionId, damage: 999 });
-  await sleep(200);
-  assert.equal(b.me().health, 100, "a claimed hit must do nothing");
+  assert.deepEqual([a.me().team, b.me().team], ["a", "b"]);
+  const match = () => a.snap.match;
+  const until = async (test, label) => {
+    for (let i = 0; i < 300 && !test(); i++) await sleep(20);
+    assert.ok(test(), label);
+  };
+  // Steer by the server's own snapshots, round the cover walls.
+  const walkTo = async (player, x, z) => {
+    for (let i = 0; i < 900; i++) {
+      const me = player.me(), dx = x - me.x, dz = z - me.z, distance = Math.hypot(dx, dz);
+      if (distance < 0.25) break;
+      player.room.send("input", input(++player.seq, { forward: Math.min(1, distance), yaw: Math.atan2(dx, dz) }));
+      await sleep(INPUT_MS);
+    }
+    await player.walk(200);
+  };
+  const approach = async () => { await walkTo(a, 8.5, -9.6); await walkTo(a, 8.5, 9); await walkTo(a, 0.6, 8.6); };
+  const start = async () => { a.room.send("ready", true); b.room.send("ready", true); await until(() => match().phase === "live", "round live"); };
 
-  a.room.send("input", input(++a.seq, { ...aim, fire: true })); // one step on the trigger
+  // Round 1: shoot the defender.
+  await start();
+  a.room.send("hit", { target: b.room.sessionId, damage: 999 });
+  a.room.send("team", "b");
+  await approach();
+  assert.equal(b.me().health, 100, "a claimed hit must do nothing");
+  assert.equal(a.me().team, "a", "no team change mid-match");
+  const dx = b.me().x - a.me().x, dz = b.me().z - a.me().z;
+  const aim = { yaw: Math.atan2(dx, dz), pitch: Math.atan2(0.65, Math.hypot(dx, dz)), ads: true };
+  await a.walk(300, aim);
+  a.room.send("input", input(++a.seq, { ...aim, fire: true }));
   await a.walk(200, aim);
   assert.equal(b.me().health, 75);
-  assert.equal(a.snap.gun.ammo, 29);
-  assert.equal(b.shots.length, 1);
-  assert.deepEqual([b.shots[0].shooter, b.shots[0].target, b.shots[0].surface], [a.room.sessionId, b.room.sessionId, "body"]);
+  assert.deepEqual([a.shots[0].target, a.shots[0].surface], [b.room.sessionId, "body"]);
+  // Fire only until the round ends; the short end pause respawns everyone.
+  for (let i = 0; i < 40 && match().score.a === 0; i++) await a.walk(50, { ...aim, fire: true });
+  assert.equal(match().score.a, 1, "attackers win by elimination");
+  assert.deepEqual([a.me().kills, b.me().deaths, b.me().health], [1, 1, 0]);
 
-  await a.walk(800, { ...aim, fire: true });
-  await sleep(200);
-  assert.equal(b.me().health, 0);
-  assert.equal(a.shots.filter((s) => s.killed).length, 1);
-  await sleep(3300);
-  assert.equal(b.me().health, 100);
-  await a.room.leave();
+  // Round 2: respawned, plant, then the defender defuses.
+  await until(() => match().phase === "live" && match().round === 2, "round 2");
+  assert.deepEqual([b.me().health, a.snap.gun.ammo], [100, 30]);
+  assert.ok(Math.abs(a.me().z + 9.6) < 0.1, "back at spawn");
+  await approach();
+  await a.walk(900, { use: true });
+  assert.equal(match().phase, "planted");
+  await walkTo(b, match().bomb.x, match().bomb.z + 0.9);
+  await b.walk(900, { use: true });
+  assert.equal(match().score.b, 1);
+
+  // Round 3 decides it; a leaving team cancels.
+  await until(() => match().phase === "live" && match().round === 3, "round 3");
   await b.room.leave();
+  await until(() => match().phase === "lobby", "cancelled");
+  await a.room.leave();
+});
+
+test("ten clients fill one 5v5 room, an eleventh opens another", async () => {
+  await sleep(300);
+  const players = [];
+  for (let i = 0; i < 10; i++) players.push(await join());
+  const extra = await join();
+  await sleep(300);
+  assert.equal(new Set(players.map((p) => p.room.roomId)).size, 1);
+  assert.notEqual(extra.room.roomId, players[0].room.roomId);
+  const teams = players[0].snap.players.map((p) => p.team);
+  assert.deepEqual([teams.filter((t) => t === "a").length, teams.length], [5, 10]);
+  players.forEach((p) => p.room.send("ready", true));
+  await sleep(1000);
+  assert.equal(players[0].snap.match.phase, "live");
+  await Promise.all(players.map((p) => p.walk(3000, { forward: 1 })));
+  players[0].room.send("ping", 1);
+  await sleep(300);
+  const { tickHz, tickP95 } = players[0].pong;
+  console.log(`# 10 clients: tick ${tickHz.toFixed(2)} Hz, p95 ${tickP95.toFixed(1)} ms, snapshot ${JSON.stringify(players[0].snap).length} B as JSON`);
+  assert.ok(tickHz > 27);
+  await Promise.all([...players, extra].map((p) => p.room.leave()));
 });

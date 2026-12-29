@@ -26,7 +26,7 @@ export function createHud() {
       lastHealth = hp;
       ammo.textContent = `${gun.ammo} / ${gun.reserve}`;
       health.textContent = `HP ${hp}`;
-      centre.textContent = hp <= 0 ? "You are down. Respawning…" : gun.reload > 0 ? "Reloading…" : gun.ammo === 0 ? (gun.reserve ? "Press R to reload" : "Out of ammo") : "";
+      centre.textContent = hp <= 0 ? "You are out until the next round" : gun.reload > 0 ? "Reloading…" : gun.ammo === 0 ? (gun.reserve ? "Press R to reload" : "Out of ammo") : "";
       marker.style.opacity = (markerLeft -= dt) > 0 ? "1" : "0";
       damage.style.opacity = String(Math.max(0, (damageLeft -= dt) / 0.4));
       return hurt;

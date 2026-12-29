@@ -1,12 +1,11 @@
 import {
-  LEVEL, MAX_HEALTH, SIM_DT, newGun, spawn, stepFighter,
-  type Fighter, type InputMessage, type Shot,
+  LEVEL, MAX_HEALTH, SIM_DT, newGun, restrict, spawn, stepFighter,
+  type Fighter, type InputMessage, type Phase, type Shot,
 } from "@game/shared";
 
 const MAX_QUEUE = 30;
 const MAX_CREDIT = 12; // largest burst accepted after network jitter, in steps
 const STARVE_SECONDS = 0.5;
-const RESPAWN_SECONDS = 3;
 
 /**
  * Authoritative movement for one player. Inputs are applied no faster than real time,
@@ -22,14 +21,28 @@ export class PlayerSim {
   private queue: InputMessage[] = [];
   private credit = 0;
   private starved = 0;
-  private dead = 0;
+  /** holding use, standing still and not shooting */
+  using = false;
 
-  constructor(private readonly x: number, private readonly z: number) {
+  constructor(x: number, z: number) {
     this.fighter = { move: spawn(x, z), gun: newGun() };
   }
 
   get state() {
     return this.fighter.move;
+  }
+
+  /** Fresh health and ammunition at a spawn point. */
+  reset(x: number, z: number) {
+    this.health = MAX_HEALTH;
+    this.using = false;
+    this.fighter = { move: spawn(x, z), gun: newGun() };
+  }
+
+  /** Out until the next round. */
+  eliminate() {
+    this.health = 0;
+    this.using = false;
   }
 
   push(input: InputMessage) {
@@ -47,23 +60,20 @@ export class PlayerSim {
   damage(amount: number) {
     if (this.health <= 0) return false;
     this.health = Math.max(0, this.health - amount);
-    if (this.health === 0) this.dead = RESPAWN_SECONDS;
+    if (this.health === 0) this.using = false;
     return this.health === 0;
   }
 
   /** Applies queued inputs and returns the rounds fired, for the room to resolve. */
-  update(seconds: number) {
+  update(seconds: number, phase: Phase = "live") {
     const shots: (Shot & { view: number })[] = [];
     this.credit = Math.min(MAX_CREDIT, this.credit + seconds / SIM_DT);
-    if (this.health <= 0 && (this.dead -= seconds) <= 0) {
-      this.health = MAX_HEALTH;
-      this.fighter = { move: spawn(this.x, this.z), gun: newGun() };
-    }
     const apply = (input: InputMessage) => {
       // The dead neither move nor shoot.
       if (this.health > 0) {
-        const result = stepFighter(this.fighter, input, LEVEL, SIM_DT);
+        const result = stepFighter(this.fighter, restrict(input, phase), LEVEL, SIM_DT);
         this.fighter = result.fighter;
+        this.using = input.use && !input.fire && Math.hypot(this.state.vx, this.state.vz) < 0.2 && this.state.grounded;
         if (result.shot) shots.push({ ...result.shot, view: input.view });
       }
       this.credit--;
@@ -72,7 +82,7 @@ export class PlayerSim {
       this.starved += seconds;
       // A silent client still falls, stops and releases the trigger.
       while (this.starved > STARVE_SECONDS && this.credit >= 1) {
-        apply({ seq: 0, forward: 0, right: 0, yaw: this.yaw, pitch: this.pitch, view: 0, jump: false, crouch: this.state.crouched, fire: false, reload: false, ads: false });
+        apply({ seq: 0, forward: 0, right: 0, yaw: this.yaw, pitch: this.pitch, view: 0, jump: false, crouch: this.state.crouched, fire: false, reload: false, ads: false, use: false });
       }
       return shots;
     }

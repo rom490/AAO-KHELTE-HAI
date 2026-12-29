@@ -1,12 +1,12 @@
-# AAO KHELTE HAI: status (2026-12-27, M4)
+# AAO KHELTE HAI: status (2026-12-29, M5)
 
-Standalone desktop-browser 3v3 tactical FPS, bodycam-inspired. No reused BODYCAM content.
+Standalone desktop-browser tactical FPS (up to 5v5), bodycam-inspired. No reused BODYCAM content.
 
 ## Architecture
 - client/: TypeScript, Vite, @babylonjs/core 9.40; WebGPU with WebGL2 fallback
   - engine.ts, scene.ts, textures.ts (procedural placeholders), effects.ts (presets), panel.ts, main.ts (stats, benchmark)
 - server/: Node, @colyseus/core + ws-transport 0.18, 127.0.0.1:2567 (HOST/PORT override)
-  - testRoom.ts (room "test", max 6, 30 Hz), playerSim.ts (authoritative movement)
+  - matchRoom.ts (room "match", max 10, 30 Hz), match.ts (round rules), playerSim.ts (authoritative movement)
 - shared/net.ts: message types, input validation, interpolation, latency queue
 - client session.ts (prediction, reconciliation, reconnect), remotes.ts (placeholder bodies)
 - shared/: constants, level.ts (test area: rendering and collision), movement.ts (pure fixed-step
@@ -75,24 +75,47 @@ Tests (cloud): `npm test` 26/26 (fire rate, empty magazine, reload and interrupt
 flooding, claimed hits ignored, damage, death, respawn, rewind limit). Headless browser: fire,
 reload, interrupt, aim, two clients hit each other with and without lag=150&jitter=30.
 
+## M5: tactical match loop
+Mode: simple Search and Destroy (assumed; not formally picked by the owner).
+- Teams A and B, auto-balanced, max 5 each. Ready: Enter or button. Switch team: T (lobby only).
+- Starts when both teams have at least 1 player and everyone is ready.
+- Freeze 5 s, round 115 s, no respawn. First to 5 rounds; sides swap after round 4.
+- Any attacker plants by holding E still at the yellow ring (3 s); bomb 40 s. Defuse: hold E within 1.5 m (5 s).
+- Attackers win: defenders eliminated or bomb explodes. Defenders win: attackers eliminated
+  (before a plant), time runs out, or defuse.
+- Server decides timer, plant, defuse, damage, eliminations and result. Friendly fire off.
+- Mid-match joiners watch until the next round. A team with nobody left cancels the match.
+- HUD: score, timer, alive counts, prompt, progress bar; scoreboard on Tab. Protocol version 3.
+- Rules in shared/rules.ts. Server overrides: MIN_PER_TEAM, ROUNDS_TO_WIN, ROUND_SECONDS.
+
+Test alone: start server and client, open two windows, Ready in both.
+
+Tests (cloud): `npm test` 35/35 (rules, a two-client match including plant and defuse,
+10 clients in one room, 11th in another). 10 SDK clients: tick 30.06 Hz, p95 34.0 ms,
+snapshot about 2.4 kB as JSON. Headless browser, two pages: lobby, ready, freeze blocks
+movement, live movement, scoreboard, offline mode. Plant and defuse were not driven through the browser.
+
 ## Known issues
 - Handling and sound not playtested with a real mouse and speakers.
 - Spread and recoil are predictable by design, so a modified client could cancel them. Not anti-cheat.
 - A client can pick any rewind time within 400 ms.
 - You can be hit up to 400 ms after moving behind cover.
+- Since M3: after a network stall over 200 ms the server can stay behind on a player's inputs
+  (measured: 300 ms after a 500 ms stall; cap 500 ms) while they keep sending. Fix proposed, not approved.
 - Muzzle flash is mostly hidden by the rifle while aiming.
-- No death animation; everyone can damage everyone (no teams until M5).
+- No death animation or spectator camera. No bomb carrier. Greybox map. No bots.
+- Every client receives all positions, so a modified client could see through walls.
 - Never tested between two computers. Server not hosted, so the live site is single-player.
 - No measurement on a real GPU yet. Below 10 FPS the game runs in slow motion.
 - Hidden tabs stop sending input. Players do not collide. Barrels collide as squares.
 - Main JS chunk about 1.73 MB (438 kB gzip), over Vite's 500 kB warning.
 
 ## Next
-Playtest the rifle. Decide server hosting (Durable Objects port would be an architecture change).
-M5 rounds/teams/lobby needs approval.
+Playtest a match. Decide server hosting (Durable Objects port would be an architecture change).
+M6 accounts/stats needs approval.
 
 ## Later
-M6 accounts/stats, M7 first map, art, audio, M8 deploy/optimize.
+M7 first map, art, audio, M8 deploy/optimize.
 
 ## Deployment
 - Client: Cloudflare Worker `aao-khelte-hai` (static assets, wrangler.jsonc), auto-deploys on push to main.

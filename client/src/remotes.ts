@@ -22,19 +22,21 @@ export function createRemotes(scene: Scene) {
 
   return (players: ReturnType<ReturnType<typeof createSession>["remotes"]>) => {
     const seen = new Set<string>();
-    for (const { id, slot, connected, pose } of players) {
+    for (const { id, friendly, connected, pose } of players) {
       if (!pose) continue;
       seen.add(id);
       let body = bodies.get(id);
       if (!body) {
         body = CreateCapsule("player", { height: PLAYER.height, radius: PLAYER.radius }, scene);
-        body.material = slot < 0 ? targetMaterial : teams[slot % 2];
+
         const visor = CreateBox("visor", { width: 0.45, height: 0.14, depth: 0.2 }, scene);
         visor.material = visorMaterial;
         visor.parent = body;
         visor.position.set(0, 0.55, PLAYER.radius);
         bodies.set(id, body);
       }
+      // Blue for your team, orange for the enemy; teams can change in the lobby.
+      body.material = friendly === null ? targetMaterial : teams[friendly ? 0 : 1];
       const scale = pose.crouched ? PLAYER.crouchHeight / PLAYER.height : 1;
       body.scaling.y = scale;
       body.position.set(pose.x, pose.y + (PLAYER.height * scale) / 2, pose.z);

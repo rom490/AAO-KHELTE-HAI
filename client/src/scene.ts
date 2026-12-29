@@ -9,10 +9,11 @@ import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
 import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
+import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { ReflectionProbe } from "@babylonjs/core/Probes/reflectionProbe";
 import { Scene } from "@babylonjs/core/scene";
-import { LEVEL } from "@game/shared";
+import { LEVEL, SITE } from "@game/shared";
 import { surfaceTextures } from "./textures";
 
 export function createScene(engine: AbstractEngine) {
@@ -80,6 +81,16 @@ export function createScene(engine: AbstractEngine) {
     add(CreateBox("bulb", { width: 0.45, height: 0.12, depth: 0.2 }, scene), bulb, x, 2.85, z, false);
   }
 
+  const siteMaterial = new PBRMaterial("site", scene);
+  siteMaterial.emissiveColor = new Color3(0.6, 0.45, 0.05);
+  siteMaterial.disableLighting = true;
+  const ring = CreateTorus("site", { diameter: SITE.radius * 2, thickness: 0.07, tessellation: 48 }, scene);
+  ring.position.set(SITE.x, 0.02, SITE.z);
+  ring.material = siteMaterial;
+  const bomb = CreateBox("bomb", { width: 0.35, height: 0.16, depth: 0.25 }, scene);
+  bomb.material = siteMaterial;
+  bomb.setEnabled(false);
+
   // One-time reflection capture so metal has something to reflect.
   const probe = new ReflectionProbe("probe", 128, scene);
   probe.renderList!.push(...scene.meshes.filter((m) => m.material !== metal));
@@ -94,5 +105,10 @@ export function createScene(engine: AbstractEngine) {
     camera.rotation.set(0.06 + Math.sin(seconds * 1.55) * 0.004 * k, Math.sin(seconds * 0.31) * 0.28, Math.sin(seconds * 1.55) * 0.005 * k);
   };
 
-  return { scene, camera, sun, casters, animate };
+  const showBomb = (at: { x: number; z: number } | null) => {
+    bomb.setEnabled(!!at);
+    if (at) bomb.position.set(at.x, 0.08, at.z);
+  };
+
+  return { scene, camera, sun, casters, animate, showBomb };
 }

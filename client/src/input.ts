@@ -72,7 +72,7 @@ export function createInput(canvas: HTMLCanvasElement, onActive: (active: boolea
       jumpQueued = reloadQueued = fireQueued = false;
       return {
         forward: axis("KeyW", "KeyS"), right: axis("KeyD", "KeyA"), yaw: look.yaw, pitch: look.pitch,
-        jump, crouch: keys.has("KeyC"), fire, reload, ads: adsHeld,
+        jump, crouch: keys.has("KeyC"), fire, reload, ads: adsHeld, use: keys.has("KeyE"),
       };
     },
   };
